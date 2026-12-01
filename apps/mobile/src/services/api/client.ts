@@ -134,6 +134,17 @@ export interface GeneratedAudio {
   }>;
 }
 
+export async function cancelAudioGeneration(requestId: string): Promise<void> {
+  const baseUrl = await getApiBaseUrl();
+  const response = await fetchApi(
+    `${baseUrl}/api/audio/generate/${requestId}/cancel`,
+    { method: "POST" },
+  );
+  if (!response.ok) {
+    throw new Error(await getApiError(response, "Unable to cancel audio generation"));
+  }
+}
+
 export type NarrationStyle = "gentle" | "expressive";
 
 export const voiceProfileOptions = [
@@ -266,6 +277,8 @@ export async function generateAudio(
   voiceStyle: NarrationStyle = "gentle",
   scriptLines?: NarrationScript["lines"],
   chapterTexts?: string[],
+  requestId?: string,
+  signal?: AbortSignal,
 ): Promise<GeneratedAudio> {
   const baseUrl = await getApiBaseUrl();
   const payload = JSON.stringify({
@@ -274,6 +287,7 @@ export async function generateAudio(
     chapter_count: chapterCount,
     voice_style: voiceStyle,
     chapter_texts: chapterTexts,
+    request_id: requestId,
     script_lines: scriptLines?.map((line) => ({
       number: line.number,
       speaker: line.speaker,
@@ -286,8 +300,15 @@ export async function generateAudio(
 
   const result = await new Promise<AudioGenerationResponse>((resolve, reject) => {
     const request = new XMLHttpRequest();
+    const cleanupAbortListener = () => signal?.removeEventListener("abort", abortRequest);
+    const abortRequest = () => request.abort();
     request.open("POST", `${baseUrl}/api/audio/generate`);
     request.setRequestHeader("Content-Type", "application/json");
+    if (signal?.aborted) {
+      reject(new Error("Audio generation was cancelled."));
+      return;
+    }
+    signal?.addEventListener("abort", abortRequest, { once: true });
     request.upload.addEventListener("progress", (event) => {
       if (event.lengthComputable) {
         onUploadProgress?.(Math.round((event.loaded / event.total) * 100));
@@ -295,13 +316,19 @@ export async function generateAudio(
     });
     request.upload.addEventListener("load", () => onUploadProgress?.(100));
     request.addEventListener("error", () => {
+      cleanupAbortListener();
       reject(
         new Error(
           "Can't reach the Storybook Audio API. Start the API server and check that this device can reach it.",
         ),
       );
     });
+    request.addEventListener("abort", () => {
+      cleanupAbortListener();
+      reject(new Error("Audio generation was cancelled."));
+    });
     request.addEventListener("load", () => {
+      cleanupAbortListener();
       let response: AudioGenerationResponse | ApiErrorResponse;
       try {
         response = JSON.parse(request.responseText) as

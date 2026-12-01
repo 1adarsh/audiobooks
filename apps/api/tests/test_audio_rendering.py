@@ -5,12 +5,14 @@ import subprocess
 import tempfile
 import unittest
 import wave
+from threading import Event
 from pathlib import Path
 from unittest.mock import patch
 
 from app.services.audio_rendering import (
     CHAPTER_GAP_SECONDS,
     SENTENCE_GAP_SECONDS,
+    AudioGenerationCancelled,
     _make_chapters,
     render_audio,
     split_sentences,
@@ -176,6 +178,34 @@ class AudioRenderingTests(unittest.TestCase):
                     "Neural voice dependencies are missing",
                 ):
                     render_audio("A little story.", 1)
+
+    def test_cancellation_during_neural_synthesis_does_not_save_partial_audio(self) -> None:
+        cancellation_event = Event()
+
+        def synthesize_and_cancel(*_args) -> bytes:
+            cancellation_event.set()
+            return make_wav()
+
+        with tempfile.TemporaryDirectory() as output_directory:
+            with (
+                patch.dict(os.environ, {"STORYBOOK_TTS_ENGINE": "neural"}),
+                patch(
+                    "app.services.audio_rendering._synthesize_with_piper",
+                    side_effect=synthesize_and_cancel,
+                ),
+                patch(
+                    "app.services.audio_rendering.OUTPUT_DIRECTORY",
+                    Path(output_directory),
+                ),
+            ):
+                with self.assertRaises(AudioGenerationCancelled):
+                    render_audio(
+                        "A little story.",
+                        1,
+                        cancellation_event=cancellation_event,
+                    )
+
+            self.assertEqual(list(Path(output_directory).iterdir()), [])
 
     def test_audio_has_valid_duration_and_sentence_word_timings(self) -> None:
         result = subprocess.CompletedProcess(args=[], returncode=0, stdout=make_wav(), stderr=b"")

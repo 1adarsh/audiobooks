@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import tempfile
+from threading import Event
+from time import monotonic
 import uuid
 import wave
 from collections.abc import Iterator
@@ -33,6 +35,15 @@ class SentenceTiming:
     start: float
     end: float
     word_starts: list[float]
+
+
+class AudioGenerationCancelled(Exception):
+    """Raised when an audio render is cancelled between synthesis steps."""
+
+
+def _raise_if_cancelled(cancellation_event: Event | None) -> None:
+    if cancellation_event is not None and cancellation_event.is_set():
+        raise AudioGenerationCancelled("Audio generation was cancelled.")
 
 
 def _word_weights(sentence: str) -> list[float]:
@@ -143,6 +154,7 @@ def _synthesize_with_piper(
     text: str,
     profile: str,
     voice_style: str,
+    cancellation_event: Event | None = None,
 ) -> bytes:
     try:
         from piper import SynthesisConfig
@@ -167,6 +179,7 @@ def _synthesize_with_piper(
         audio.setsampwidth(2)
         audio.setframerate(voice.config.sample_rate)
         for chunk in chunks:
+            _raise_if_cancelled(cancellation_event)
             has_audio = True
             audio.writeframes(chunk.audio_int16_bytes)
 
@@ -175,12 +188,69 @@ def _synthesize_with_piper(
     return output.getvalue()
 
 
+def _synthesize_with_espeak(
+    executable: str,
+    sentence: str,
+    voice_options: list[str],
+    cancellation_event: Event | None,
+) -> bytes:
+    command = [executable, "--stdout", "--stdin", *voice_options]
+    sentence_bytes = sentence.encode("utf-8")
+    if cancellation_event is None:
+        return subprocess.run(
+            command,
+            input=sentence_bytes,
+            check=True,
+            capture_output=True,
+            timeout=30,
+        ).stdout
+
+    process = subprocess.Popen(
+        command,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    deadline = monotonic() + 30
+    next_input: bytes | None = sentence_bytes
+    try:
+        while True:
+            _raise_if_cancelled(cancellation_event)
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.communicate()
+                raise subprocess.TimeoutExpired(command, 30)
+            try:
+                stdout, stderr = process.communicate(
+                    input=next_input,
+                    timeout=min(0.1, remaining),
+                )
+                break
+            except subprocess.TimeoutExpired:
+                next_input = None
+    except AudioGenerationCancelled:
+        process.kill()
+        process.communicate()
+        raise
+
+    if process.returncode:
+        raise subprocess.CalledProcessError(
+            process.returncode,
+            command,
+            output=stdout,
+            stderr=stderr,
+        )
+    return stdout
+
+
 def render_audio(
     text: str,
     chapter_count: int,
     voice_style: str = "gentle",
     sentence_voice_profiles: list[str] | None = None,
     chapter_sentence_counts: list[int] | None = None,
+    cancellation_event: Event | None = None,
 ) -> tuple[str, int, list[SentenceTiming]]:
     """Render an audiobook and return its ID, chapter count, and sentence timings."""
     normalized_text = text.strip()
@@ -231,6 +301,7 @@ def render_audio(
 
     def synthesized_sentences() -> Iterator[tuple[int, str, bytes]]:
         for sentence_index, sentence in enumerate(sentences):
+            _raise_if_cancelled(cancellation_event)
             profile = (
                 sentence_voice_profiles[sentence_index]
                 if sentence_voice_profiles is not None
@@ -238,7 +309,15 @@ def render_audio(
                 else DEFAULT_VOICE_PROFILE
             )
             if speech_engine == "neural":
-                wav_data = _synthesize_with_piper(sentence, profile, voice_style)
+                if cancellation_event is None:
+                    wav_data = _synthesize_with_piper(sentence, profile, voice_style)
+                else:
+                    wav_data = _synthesize_with_piper(
+                        sentence,
+                        profile,
+                        voice_style,
+                        cancellation_event,
+                    )
             else:
                 sentence_voice_options = voice_options
                 if sentence_voice_profiles is not None and sentence_index < len(sentence_voice_profiles):
@@ -253,16 +332,16 @@ def render_audio(
                         "-a",
                         "80",
                     ]
-                result = subprocess.run(
-                    [executable, "--stdout", "--stdin", *sentence_voice_options],
-                    input=sentence.encode("utf-8"),
-                    check=True,
-                    capture_output=True,
-                    timeout=30,
+                wav_data = _synthesize_with_espeak(
+                    executable,
+                    sentence,
+                    sentence_voice_options,
+                    cancellation_event,
                 )
-                wav_data = result.stdout
+            _raise_if_cancelled(cancellation_event)
             yield sentence_index, sentence, wav_data
 
+    _raise_if_cancelled(cancellation_event)
     sentence_audio = iter(synthesized_sentences())
     first_sentence_audio = next(sentence_audio)
     with wave.open(io.BytesIO(first_sentence_audio[2]), "rb") as first_audio:
@@ -279,6 +358,7 @@ def render_audio(
             (first_sentence_audio,),
             sentence_audio,
         ):
+            _raise_if_cancelled(cancellation_event)
             with wave.open(io.BytesIO(wav_data), "rb") as chapter_audio:
                 params = chapter_audio.getparams()
                 pcm = chapter_audio.readframes(chapter_audio.getnframes())
@@ -320,6 +400,7 @@ def render_audio(
                 )
                 written_frames += silence_frames
 
+    _raise_if_cancelled(cancellation_event)
     output_path.write_bytes(output.getvalue())
     return audio_id, len(chapters), sentence_timings
 

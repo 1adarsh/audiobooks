@@ -1,19 +1,41 @@
-from pathlib import Path
 import subprocess
+from pathlib import Path
+from threading import Event, Lock
+from time import monotonic
 from typing import Literal
+from uuid import UUID
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.services.analysis_feedback import get_feedback, save_feedback
-from app.services.audio_rendering import get_audio_path, render_audio, split_sentences
+from app.services.audio_rendering import (
+    AudioGenerationCancelled,
+    get_audio_path,
+    render_audio,
+    split_sentences,
+)
 from app.services.chaptering import split_story_into_chapters
 from app.services.character_casting import analyze_story
 from app.services.script_generation import VOICE_PROFILES, build_narration_script
 from app.services.story_import import MAX_DOCUMENT_SIZE, extract_story_text
 
 router = APIRouter(tags=["audio"])
+_active_audio_generations: dict[UUID, Event] = {}
+_pending_audio_cancellations: dict[UUID, float] = {}
+_active_audio_generations_lock = Lock()
+
+
+def _prune_pending_audio_cancellations() -> None:
+    now = monotonic()
+    expired_ids = [
+        request_id
+        for request_id, expires_at in _pending_audio_cancellations.items()
+        if expires_at <= now
+    ]
+    for request_id in expired_ids:
+        _pending_audio_cancellations.pop(request_id, None)
 
 
 class NarrationScriptLine(BaseModel):
@@ -37,6 +59,7 @@ class AudioGenerationRequest(BaseModel):
     voice_style: Literal["gentle", "expressive"] = "gentle"
     script_lines: list[NarrationScriptLine] | None = Field(default=None, max_length=250)
     chapter_texts: list[str] | None = Field(default=None, max_length=12)
+    request_id: UUID | None = None
 
 
 class AudioSentenceTiming(BaseModel):
@@ -53,6 +76,10 @@ class AudioGenerationResponse(BaseModel):
     audio_url: str
     download_url: str
     timings: list[AudioSentenceTiming]
+
+
+class AudioGenerationCancellationResponse(BaseModel):
+    status: Literal["cancelling"]
 
 
 class StoryImportResponse(BaseModel):
@@ -167,6 +194,21 @@ def generate_audio(request: AudioGenerationRequest) -> AudioGenerationResponse:
             )
         chapter_sentence_counts = [len(sentences) for sentences in chapter_sentences]
 
+    cancellation_event: Event | None = None
+    if request.request_id is not None:
+        cancellation_event = Event()
+        with _active_audio_generations_lock:
+            _prune_pending_audio_cancellations()
+            if request.request_id in _active_audio_generations:
+                raise HTTPException(
+                    status_code=409,
+                    detail="An audio generation request with this ID is already active.",
+                )
+            if request.request_id in _pending_audio_cancellations:
+                cancellation_event.set()
+                _pending_audio_cancellations.pop(request.request_id, None)
+            _active_audio_generations[request.request_id] = cancellation_event
+
     try:
         audio_id, chapter_total, timings = render_audio(
             render_text,
@@ -174,7 +216,10 @@ def generate_audio(request: AudioGenerationRequest) -> AudioGenerationResponse:
             request.voice_style,
             sentence_voice_profiles,
             chapter_sentence_counts,
+            cancellation_event,
         )
+    except AudioGenerationCancelled as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except RuntimeError as error:
@@ -186,6 +231,10 @@ def generate_audio(request: AudioGenerationRequest) -> AudioGenerationResponse:
             status_code=500,
             detail="Local speech synthesis failed. Check the configured speech engine and voice models.",
         ) from error
+    finally:
+        if request.request_id is not None:
+            with _active_audio_generations_lock:
+                _active_audio_generations.pop(request.request_id, None)
 
     return AudioGenerationResponse(
         audio_id=audio_id,
@@ -203,6 +252,21 @@ def generate_audio(request: AudioGenerationRequest) -> AudioGenerationResponse:
             for timing in timings
         ],
     )
+
+
+@router.post(
+    "/audio/generate/{request_id}/cancel",
+    response_model=AudioGenerationCancellationResponse,
+)
+def cancel_audio_generation(request_id: UUID) -> AudioGenerationCancellationResponse:
+    with _active_audio_generations_lock:
+        _prune_pending_audio_cancellations()
+        cancellation_event = _active_audio_generations.get(request_id)
+        if cancellation_event is None:
+            _pending_audio_cancellations[request_id] = monotonic() + 60
+        else:
+            cancellation_event.set()
+    return AudioGenerationCancellationResponse(status="cancelling")
 
 
 @router.post("/audio/analyze", response_model=StoryAnalysisResponse)

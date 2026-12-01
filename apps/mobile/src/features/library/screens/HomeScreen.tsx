@@ -1,4 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Animated,
@@ -11,6 +19,8 @@ import {
   TextInput as NativeTextInput,
   View as NativeView,
   type PressableProps,
+  type PressableStateCallbackType,
+  type ColorValue,
   type TextInputProps,
   type TextProps,
   type ViewProps,
@@ -32,6 +42,7 @@ import {
   getApiBaseUrl,
   getApiHealth,
   generateAudio,
+  cancelAudioGeneration,
   importStoryDocument,
   type NarrationStyle,
   saveAnalysisFeedback,
@@ -51,8 +62,91 @@ const displayModes = [
   { id: "light", label: "Light" },
   { id: "dark", label: "Dark" },
   { id: "eye-comfort", label: "Eye comfort" },
+  { id: "lavender", label: "Lavender" },
+  { id: "ocean", label: "Ocean" },
+  { id: "forest", label: "Forest" },
+  { id: "sunset", label: "Sunset" },
 ] as const;
 type DisplayMode = (typeof displayModes)[number]["id"];
+type ConversionJob = {
+  requestId: string;
+  controller: AbortController;
+  cancelled: boolean;
+};
+type WallpaperMark = {
+  id: number;
+  x: number;
+  y: number;
+  size: number;
+  rotation: number;
+  shape: "dot" | "ring" | "diamond";
+};
+
+function createRequestId(): string {
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (character) => {
+    const randomValue = Math.floor(Math.random() * 16);
+    const value = character === "x" ? randomValue : (randomValue & 0x3) | 0x8;
+    return value.toString(16);
+  });
+}
+
+function createWallpaperMarks(): WallpaperMark[] {
+  return Array.from({ length: 72 }, (_, id) => {
+    const shape = (["dot", "ring", "diamond"] as const)[id % 3];
+    return {
+      id,
+      x: Math.round(Math.random() * 96),
+      y: Math.round(Math.random() * 98),
+      size: shape === "dot" ? 3 + Math.random() * 4 : 12 + Math.random() * 26,
+      rotation: Math.round(Math.random() * 45),
+      shape,
+    };
+  });
+}
+
+const PatternWallpaper = memo(function PatternWallpaper({
+  marks,
+  color,
+  opacity,
+}: {
+  marks: WallpaperMark[];
+  color: string;
+  opacity: number;
+}) {
+  return (
+    <NativeView
+      accessible={false}
+      pointerEvents="none"
+      style={[StyleSheet.absoluteFill, styles.wallpaperLayer]}
+    >
+      {marks.map((mark) => (
+        <NativeView
+          key={mark.id}
+          style={[
+            styles.wallpaperMark,
+            mark.shape === "diamond" && styles.wallpaperDiamond,
+            {
+              backgroundColor: mark.shape === "dot" ? color : "transparent",
+              borderColor: color,
+              borderRadius: mark.shape === "diamond" ? 4 : mark.size,
+              borderWidth: mark.shape === "dot" ? 0 : 1,
+              height: mark.size,
+              left: `${mark.x}%`,
+              opacity,
+              top: `${mark.y}%`,
+              transform: [
+                {
+                  rotate: `${mark.rotation + (mark.shape === "diamond" ? 45 : 0)}deg`,
+                },
+              ],
+              width: mark.size,
+            },
+          ]}
+        />
+      ))}
+    </NativeView>
+  );
+});
 
 function isDisplayMode(value: string | null): value is DisplayMode {
   return displayModes.some((option) => option.id === value);
@@ -61,8 +155,19 @@ function isDisplayMode(value: string | null): value is DisplayMode {
 const DisplayModeContext = createContext<DisplayMode>("light");
 
 function getDisplayPalette(mode: DisplayMode) {
-  if (mode === "dark") {
-    return {
+  const palettes = {
+    light: {
+      background: "#fff9f7",
+      surface: "#fffafd",
+      raisedSurface: "#f5edf3",
+      darkSurface: "#352a42",
+      darkAccent: "#9b5b80",
+      text: "#44334c",
+      mutedText: "#67566a",
+      accentText: "#9b5b80",
+      border: "#edd8e5",
+    },
+    dark: {
       background: "#151311",
       surface: "#211e1b",
       raisedSurface: "#2b2521",
@@ -72,10 +177,8 @@ function getDisplayPalette(mode: DisplayMode) {
       mutedText: "#c8bbb2",
       accentText: "#edbad2",
       border: "#4b423b",
-    };
-  }
-  if (mode === "eye-comfort") {
-    return {
+    },
+    "eye-comfort": {
       background: "#f0e5d1",
       surface: "#f7efdf",
       raisedSurface: "#e9dcc3",
@@ -85,19 +188,53 @@ function getDisplayPalette(mode: DisplayMode) {
       mutedText: "#725c42",
       accentText: "#8a693b",
       border: "#d3c19f",
-    };
-  }
-  return {
-    background: "#fff9f7",
-    surface: "#fffafd",
-    raisedSurface: "#f5edf3",
-    darkSurface: "#352a42",
-    darkAccent: "#9b5b80",
-    text: "#44334c",
-    mutedText: "#67566a",
-    accentText: "#9b5b80",
-    border: "#edd8e5",
+    },
+    lavender: {
+      background: "#f1ecf8",
+      surface: "#faf7ff",
+      raisedSurface: "#e7def1",
+      darkSurface: "#352d42",
+      darkAccent: "#70588f",
+      text: "#3d334b",
+      mutedText: "#6d607b",
+      accentText: "#8666a8",
+      border: "#d4c8e3",
+    },
+    ocean: {
+      background: "#e8f3f5",
+      surface: "#f5fbfc",
+      raisedSurface: "#d9eaed",
+      darkSurface: "#24383e",
+      darkAccent: "#3d7480",
+      text: "#293d43",
+      mutedText: "#587178",
+      accentText: "#367985",
+      border: "#c3d9dc",
+    },
+    forest: {
+      background: "#edf3e9",
+      surface: "#f7faf3",
+      raisedSurface: "#dce7d4",
+      darkSurface: "#2d3a2f",
+      darkAccent: "#527451",
+      text: "#314333",
+      mutedText: "#5c6e5c",
+      accentText: "#527451",
+      border: "#cad8c3",
+    },
+    sunset: {
+      background: "#fff0e8",
+      surface: "#fff9f2",
+      raisedSurface: "#f8dfd1",
+      darkSurface: "#4b302d",
+      darkAccent: "#a35f48",
+      text: "#4c332e",
+      mutedText: "#76584c",
+      accentText: "#b25e42",
+      border: "#ebc8b7",
+    },
   };
+  return palettes[mode];
 }
 
 function getColorMetrics(color: string) {
@@ -118,8 +255,11 @@ function getColorMetrics(color: string) {
   };
 }
 
-function themedTextColor(color: string | undefined, mode: DisplayMode): string | undefined {
-  if (!color || mode === "light") {
+function themedTextColor(
+  color: ColorValue | undefined,
+  mode: DisplayMode,
+): ColorValue | undefined {
+  if (typeof color !== "string" || mode === "light") {
     return color;
   }
   const metrics = getColorMetrics(color);
@@ -148,8 +288,11 @@ function themedViewStyle(
 
   const palette = getDisplayPalette(mode);
   const result = { ...flattened };
-  const background = getColorMetrics(result.backgroundColor ?? "");
-  if (background) {
+  const background =
+    typeof result.backgroundColor === "string"
+      ? getColorMetrics(result.backgroundColor)
+      : null;
+  if (background && result.backgroundColor !== palette.darkAccent) {
     if (background.luminance > 0.78) {
       result.backgroundColor = palette.surface;
     } else if (background.luminance > 0.42) {
@@ -192,8 +335,7 @@ function Pressable(props: PressableProps) {
   const pressableStyle = props.style;
   const style =
     typeof pressableStyle === "function"
-      ? (state: Parameters<NonNullable<PressableProps["style"]>>[0]) =>
-          themedViewStyle(pressableStyle(state), mode)
+      ? (state: PressableStateCallbackType) => themedViewStyle(pressableStyle(state), mode)
       : themedViewStyle(pressableStyle, mode);
   return <NativePressable {...props} style={style} />;
 }
@@ -221,7 +363,7 @@ const workspaceTabs = [
   { id: "story", label: "Story", hint: "Import and convert" },
   { id: "cast", label: "Characters", hint: "Review speakers" },
   { id: "sound", label: "Sound", hint: "Shape the mood" },
-  { id: "chapters", label: "Chapters", hint: "Plan the book" },
+  { id: "chapters", label: "Chapters", hint: "View & convert chapters" },
   { id: "player", label: "Listen", hint: "Play the result" },
 ] as const;
 type WorkspaceTab = (typeof workspaceTabs)[number]["id"];
@@ -300,6 +442,7 @@ function buildStoryCues(
     : 1;
   const chapterTotal = Math.min(requestedCount, sentences.length);
 
+  let elapsedWordCount = 0;
   return sentences.map((sentence, sentenceIndex) => {
     const plannedChapterIndex = plannedChapterEnds.findIndex(
       (chapterEnd) => sentenceIndex < chapterEnd,
@@ -311,15 +454,8 @@ function buildStoryCues(
             chapterTotal,
             Math.floor((sentenceIndex * chapterTotal) / sentences.length) + 1,
           );
-    const elapsedSeconds = Math.round(
-      (sentences
-        .slice(0, sentenceIndex)
-        .join(" ")
-        .split(/\s+/)
-        .filter(Boolean).length /
-        150) *
-        60,
-    );
+    const elapsedSeconds = Math.round((elapsedWordCount / 150) * 60);
+    elapsedWordCount += sentence.split(/\s+/).filter(Boolean).length;
 
     return {
       id: `pasted-story-${sentenceIndex + 1}`,
@@ -332,9 +468,72 @@ function buildStoryCues(
   });
 }
 
+type LyricLineProps = {
+  cue: Pick<PlaybackCue, "id" | "text" | "timestamp"> & { speaker: string };
+  index: number;
+  isActive: boolean;
+  activeWordIndex: number;
+  fullScreen?: boolean;
+  offsets: { current: Record<number, number> };
+  scrollRef: { current: ScrollViewInstance | null };
+};
+
+const LyricLine = memo(function LyricLine({
+  cue,
+  index,
+  isActive,
+  activeWordIndex,
+  fullScreen = false,
+  offsets,
+  scrollRef,
+}: LyricLineProps) {
+  const words = useMemo(
+    () => Array.from(cue.text.matchAll(/\S+\s*/g), ([word]) => word),
+    [cue.text],
+  );
+
+  return (
+    <View
+      onLayout={(event) => {
+        const offset = event.nativeEvent.layout.y;
+        offsets.current[index] = offset;
+        if (fullScreen && isActive) {
+          scrollRef.current?.scrollTo({
+            y: Math.max(0, offset - 56),
+            animated: true,
+          });
+        }
+      }}
+      style={[styles.lyricRow, isActive && styles.lyricRowActive]}
+    >
+      <View style={styles.lyricMeta}>
+        <Text style={styles.lyricSpeaker}>{cue.speaker}</Text>
+        <Text style={styles.lyricTime}>{cue.timestamp}</Text>
+      </View>
+      <Text
+        style={fullScreen ? styles.fullScreenLyricText : styles.lyricText}
+        accessibilityRole="text"
+      >
+        {words.map((word, wordIndex) => (
+          <Text
+            key={`${cue.id}-${fullScreen ? "full-screen-" : ""}word-${wordIndex}`}
+            style={[
+              styles.lyricWord,
+              isActive && activeWordIndex === wordIndex && styles.lyricWordActive,
+            ]}
+          >
+            {word}
+          </Text>
+        ))}
+      </Text>
+    </View>
+  );
+});
+
 export function HomeScreen() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("story");
   const [displayMode, setDisplayMode] = useState<DisplayMode>("light");
+  const [wallpaperMarks, setWallpaperMarks] = useState<WallpaperMark[]>([]);
   const [displayModeMessage, setDisplayModeMessage] = useState("");
   const [apiUrl, setApiUrl] = useState("");
   const [apiUrlDraft, setApiUrlDraft] = useState("");
@@ -346,6 +545,12 @@ export function HomeScreen() {
   const [chapterPlanDrafts, setChapterPlanDrafts] = useState<string[]>([]);
   const [isSuggestingChapters, setIsSuggestingChapters] = useState(false);
   const [chapterPlanMessage, setChapterPlanMessage] = useState("");
+  const [chapterAudioByIndex, setChapterAudioByIndex] = useState<
+    Record<number, GeneratedAudio>
+  >({});
+  const [expandedChapterIndex, setExpandedChapterIndex] = useState<number | null>(null);
+  const [chapterBatchProgress, setChapterBatchProgress] = useState("");
+  const [isCancellingConversion, setIsCancellingConversion] = useState(false);
   const [voiceStyle, setVoiceStyle] = useState<NarrationStyle>("gentle");
   const [book, setBook] = useState<PickedBook | null>(null);
   const [pastedStory, setPastedStory] = useState("");
@@ -379,7 +584,7 @@ export function HomeScreen() {
   const [isReaderOpen, setIsReaderOpen] = useState(false);
   const [isLyricsFullscreen, setIsLyricsFullscreen] = useState(false);
   const [readerFontSize, setReaderFontSize] = useState(22);
-  const audioPlayer = useAudioPlayer(null, { updateInterval: 100 });
+  const audioPlayer = useAudioPlayer(null, { updateInterval: 200 });
   const audioStatus = useAudioPlayerStatus(audioPlayer);
   const audioTimingsRef = useRef<GeneratedAudio["timings"]>([]);
   const durationRef = useRef(0);
@@ -388,9 +593,14 @@ export function HomeScreen() {
   const fullScreenLyricScrollRef = useRef<ScrollViewInstance>(null);
   const fullScreenLyricOffsets = useRef<Record<number, number>>({});
   const displayModeTouched = useRef(false);
+  const activeConversionRef = useRef<ConversionJob | null>(null);
   const progressWidth = useRef(0);
   const conversionPulse = useRef(new Animated.Value(0.35)).current;
   const displayPalette = useMemo(() => getDisplayPalette(displayMode), [displayMode]);
+
+  useEffect(() => {
+    setWallpaperMarks(createWallpaperMarks());
+  }, []);
 
   useEffect(() => {
     let isMounted = true;
@@ -516,7 +726,10 @@ export function HomeScreen() {
     setActiveStoryText(entry.storyText);
     setActiveBookTitle(entry.title);
     setChapterPlan([]);
+    setChapterPlanDrafts([]);
     setChapterPlanMessage("");
+    setChapterAudioByIndex({});
+    setExpandedChapterIndex(null);
     setStoryAnalysis(null);
     setNarrationScript(null);
     setAnalysisMessage("");
@@ -733,19 +946,20 @@ export function HomeScreen() {
       setIsSavingApiUrl(false);
     }
 
-    async function chooseDisplayMode(mode: DisplayMode) {
-      displayModeTouched.current = true;
-      setDisplayMode(mode);
-      setDisplayModeMessage("");
-      try {
-        await AsyncStorage.setItem(DISPLAY_MODE_STORAGE_KEY, mode);
-      } catch (error) {
-        setDisplayModeMessage(
-          `Unable to save display preference: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
+  }
+
+  async function chooseDisplayMode(mode: DisplayMode) {
+    displayModeTouched.current = true;
+    setDisplayMode(mode);
+    setDisplayModeMessage("");
+    try {
+      await AsyncStorage.setItem(DISPLAY_MODE_STORAGE_KEY, mode);
+    } catch (error) {
+      setDisplayModeMessage(
+        `Unable to save display preference: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
     }
   }
 
@@ -774,6 +988,8 @@ export function HomeScreen() {
       setChapterPlan([]);
       setChapterPlanDrafts([]);
       setChapterPlanMessage("");
+      setChapterAudioByIndex({});
+      setExpandedChapterIndex(null);
       setPastedStory("");
       setImportError("");
       setStoryStatus("");
@@ -834,6 +1050,8 @@ export function HomeScreen() {
     setChapterPlan([]);
     setChapterPlanDrafts([]);
     setChapterPlanMessage("");
+    setChapterAudioByIndex({});
+    setExpandedChapterIndex(null);
     setActiveBookTitle(pastedBookTitle.trim() || "Pasted story");
     setStoryAnalysis(null);
     setNarrationScript(null);
@@ -914,9 +1132,11 @@ export function HomeScreen() {
       );
       setChapterPlan(result.chapters);
       setChapterPlanDrafts(result.chapters.map((chapter) => chapter.trim()));
+      setChapterAudioByIndex({});
+      setExpandedChapterIndex(null);
       setChapterCount(String(result.chapterCount));
       setChapterPlanMessage(
-        `${result.chapterCount} suggested chapter${result.chapterCount === 1 ? "" : "s"} ready. The plan will be used when you convert.`,
+        `${result.chapterCount} chapter${result.chapterCount === 1 ? "" : "s"} ready to review and convert.`,
       );
     } catch (error) {
       setChapterPlanMessage(
@@ -937,6 +1157,11 @@ export function HomeScreen() {
       const nextPlan = [...current];
       nextPlan[index] = value;
       return nextPlan;
+    });
+    setChapterAudioByIndex((current) => {
+      const nextAudio = { ...current };
+      delete nextAudio[index];
+      return nextAudio;
     });
   }
 
@@ -981,6 +1206,118 @@ export function HomeScreen() {
       setAnalysisMessage(
         error instanceof Error ? error.message : "Unable to save the voice profile.",
       );
+    }
+  }
+
+  function createConversionJob(): ConversionJob {
+    const job: ConversionJob = {
+      requestId: createRequestId(),
+      controller: new AbortController(),
+      cancelled: false,
+    };
+    activeConversionRef.current = job;
+    return job;
+  }
+
+  async function cancelActiveConversion() {
+    const job = activeConversionRef.current;
+    if (!job || isCancellingConversion) {
+      return;
+    }
+
+    setIsCancellingConversion(true);
+    try {
+      await cancelAudioGeneration(job.requestId);
+      job.cancelled = true;
+      job.controller.abort();
+    } catch (error) {
+      setPlaybackMessage(
+        error instanceof Error ? error.message : "Unable to cancel audio generation.",
+      );
+    } finally {
+      setIsCancellingConversion(false);
+    }
+  }
+
+  async function convertChapters(chapterIndexes: number[]) {
+    if (!chapterPlan.length || !chapterIndexes.length || isConverting) {
+      return;
+    }
+
+    setIsConverting(true);
+    setUploadProgress(0);
+    setChapterPlanMessage("");
+    setChapterBatchProgress("");
+    let completed = 0;
+    try {
+      for (let position = 0; position < chapterIndexes.length; position += 1) {
+        const chapterIndex = chapterIndexes[position];
+        const chapterText = chapterPlan[chapterIndex]?.trim();
+        if (!chapterText) {
+          throw new Error(`Chapter ${chapterIndex + 1} has no text to convert.`);
+        }
+
+        const batchPosition =
+          chapterIndexes.length > 1 ? ` (${position + 1} of ${chapterIndexes.length})` : "";
+        setChapterBatchProgress(
+          `Converting chapter ${chapterIndex + 1}${batchPosition}…`,
+        );
+        setConversionStage("uploading");
+        const job = createConversionJob();
+        const sentenceOffset = chapterPlan
+          .slice(0, chapterIndex)
+          .reduce((count, text) => count + buildStoryCues(text, "1").length, 0);
+        const chapterSentenceCount = buildStoryCues(chapterText, "1").length;
+        const chapterScriptLines = narrationScript?.lines.slice(
+          sentenceOffset,
+          sentenceOffset + chapterSentenceCount,
+        );
+        const result = await generateAudio(
+          chapterText,
+          `${bookTitle} - Chapter ${chapterIndex + 1}`,
+          1,
+          (progress) => {
+            setUploadProgress(progress);
+            if (progress === 100) {
+              setConversionStage("rendering");
+            }
+          },
+          voiceStyle,
+          chapterScriptLines,
+          undefined,
+          job.requestId,
+          job.controller.signal,
+        );
+        if (activeConversionRef.current === job) {
+          activeConversionRef.current = null;
+        }
+        setChapterAudioByIndex((current) => ({
+          ...current,
+          [chapterIndex]: result,
+        }));
+        completed += 1;
+      }
+
+      setChapterPlanMessage(
+        `Created audio for ${completed} chapter${completed === 1 ? "" : "s"}.`,
+      );
+    } catch (error) {
+      const wasCancelled =
+        activeConversionRef.current?.cancelled ||
+        (error instanceof Error && error.message === "Audio generation was cancelled.");
+      setChapterPlanMessage(
+        wasCancelled
+          ? `Chapter conversion cancelled after ${completed} chapter${completed === 1 ? "" : "s"}.`
+          : error instanceof Error
+            ? error.message
+            : "Unable to convert chapters.",
+      );
+    } finally {
+      activeConversionRef.current = null;
+      setIsConverting(false);
+      setConversionStage(null);
+      setChapterBatchProgress("");
+      setIsCancellingConversion(false);
     }
   }
 
@@ -1075,11 +1412,12 @@ export function HomeScreen() {
   }
 
   async function convertStoryToAudio() {
-    if (!activeStoryText.trim()) {
+    if (!activeStoryText.trim() || isConverting) {
       setPlaybackMessage("Paste or import your story before converting.");
       return;
     }
 
+    const job = createConversionJob();
     setIsConverting(true);
     setConversionStage("uploading");
     setUploadProgress(0);
@@ -1106,7 +1444,12 @@ export function HomeScreen() {
         voiceStyle,
         scriptLines,
         chaptersToRender,
+        job.requestId,
+        job.controller.signal,
       );
+      if (activeConversionRef.current === job) {
+        activeConversionRef.current = null;
+      }
       audioTimingsRef.current = result.timings;
       setAudioUrl(result.audioUrl);
       setDownloadUrl(result.downloadUrl);
@@ -1151,13 +1494,22 @@ export function HomeScreen() {
       );
       setActiveTab("player");
     } catch (error) {
+      if (job.cancelled) {
+        setConversionError("");
+        setPlaybackMessage("Audio conversion cancelled.");
+        return;
+      }
       const message =
         error instanceof Error ? error.message : "Audio conversion failed.";
       setConversionError(message);
       setPlaybackMessage(message);
     } finally {
+      if (activeConversionRef.current === job) {
+        activeConversionRef.current = null;
+      }
       setIsConverting(false);
       setConversionStage(null);
+      setIsCancellingConversion(false);
     }
   }
 
@@ -1236,6 +1588,9 @@ export function HomeScreen() {
     }
   }
 
+  const wallpaperColor = displayPalette.accentText;
+  const wallpaperOpacity = displayMode === "dark" ? 0.16 : 0.14;
+
   return (
     <DisplayModeContext.Provider value={displayMode}>
       <StatusBar hidden={isReaderOpen || isLyricsFullscreen} />
@@ -1243,6 +1598,11 @@ export function HomeScreen() {
         style={[styles.scrollView, { backgroundColor: displayPalette.background }]}
         contentContainerStyle={styles.scrollContent}
       >
+        <PatternWallpaper
+          marks={wallpaperMarks}
+          color={wallpaperColor}
+          opacity={wallpaperOpacity}
+        />
       <View style={styles.screen}>
         <View style={styles.welcomeCard}>
           <View style={styles.welcomeCopy}>
@@ -1324,7 +1684,10 @@ export function HomeScreen() {
         </View>
 
         <View style={styles.displaySettings}>
-          <Text style={styles.displayModeTitle}>Display mode</Text>
+          <Text style={styles.displayModeTitle}>Themes & wallpaper</Text>
+          <Text style={styles.themeHint}>
+            Choose a palette. The matching pattern wallpaper changes each time the app opens.
+          </Text>
           <View style={styles.displayModeOptions}>
             {displayModes.map((option) => (
               <Pressable
@@ -1335,6 +1698,9 @@ export function HomeScreen() {
                 style={[
                   styles.displayModeOption,
                   displayMode === option.id && styles.displayModeOptionSelected,
+                  displayMode === option.id && {
+                    backgroundColor: displayPalette.darkAccent,
+                  },
                 ]}
               >
                 <Text
@@ -1386,6 +1752,24 @@ export function HomeScreen() {
             </Pressable>
           ))}
         </View>
+
+        {isConverting && conversionStage !== "loading" ? (
+          <View style={styles.actionRow}>
+            <Pressable
+              accessibilityRole="button"
+              disabled={isCancellingConversion}
+              onPress={() => void cancelActiveConversion()}
+              style={[
+                styles.secondaryButton,
+                isCancellingConversion && styles.buttonDisabled,
+              ]}
+            >
+              <Text style={styles.secondaryButtonText}>
+                {isCancellingConversion ? "Cancelling…" : "Cancel processing"}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
 
         {activeTab === "story" ? (
           <View style={styles.workspacePanel}>
@@ -1650,13 +2034,17 @@ export function HomeScreen() {
               />
               <TextInput
                 accessibilityLabel="Paste story text"
+                editable={!isConverting && !isImporting}
                 multiline
                 onChangeText={(value) => {
                   setPastedStory(value);
                   if (activeStoryText) {
                     setActiveStoryText(value);
                     setChapterPlan([]);
+                    setChapterPlanDrafts([]);
                     setChapterPlanMessage("");
+                    setChapterAudioByIndex({});
+                    setExpandedChapterIndex(null);
                     setStoryAnalysis(null);
                     setNarrationScript(null);
                     setAnalysisMessage("");
@@ -1670,7 +2058,7 @@ export function HomeScreen() {
               />
               {activeStoryText ? (
                 <Text style={styles.fileDetails}>
-                  Ready: {buildStoryCues(activeStoryText, chapterCount).length} sentence lines
+                  Ready: {generatedCues.length} sentence lines
                 </Text>
               ) : null}
             </View>
@@ -1876,22 +2264,25 @@ export function HomeScreen() {
         {activeTab === "chapters" ? (
           <View style={styles.workspacePanel}>
             <Text accessibilityRole="header" style={styles.sectionTitle}>
-              Chapter plan
+              Chapters & audio
             </Text>
             <Text style={styles.panelDescription}>
-              Split your story into up to 12 chapters.
+              Choose a chapter count, review the chapter list, then convert chapters individually or together.
             </Text>
             <View style={styles.chapterSelector}>
               {[1, 2, 4, 6, 8, 12].map((count) => (
                 <Pressable
                   key={count}
                   accessibilityRole="button"
+                  disabled={isConverting || isSuggestingChapters}
                   accessibilityState={{ selected: Number(chapterCount) === count }}
                   onPress={() => {
                     setChapterCount(String(count));
                     setChapterPlan([]);
                     setChapterPlanDrafts([]);
                     setChapterPlanMessage("");
+                    setChapterAudioByIndex({});
+                    setExpandedChapterIndex(null);
                   }}
                   style={[
                     styles.chapterChip,
@@ -1922,34 +2313,128 @@ export function HomeScreen() {
               ]}
             >
               <Text style={styles.secondaryButtonText}>
-                {isSuggestingChapters ? "Planning chapters…" : "Suggest chapter breaks"}
+                {isSuggestingChapters ? "Building chapter list…" : "Build chapter list"}
               </Text>
             </Pressable>
             {chapterPlanMessage ? (
               <Text
-                accessibilityRole={chapterPlan.length ? "text" : "alert"}
+                accessibilityRole="alert"
                 style={styles.fileDetails}
               >
                 {chapterPlanMessage}
               </Text>
             ) : null}
             {chapterPlan.length ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={isConverting}
+                onPress={() =>
+                  void convertChapters(
+                    chapterPlan.map((_, chapterIndex) => chapterIndex),
+                  )
+                }
+                style={[
+                  styles.primaryButton,
+                  isConverting && styles.buttonDisabled,
+                ]}
+              >
+                <Text style={styles.primaryButtonText}>
+                  {chapterBatchProgress || "Convert all chapters"}
+                </Text>
+              </Pressable>
+            ) : null}
+            {chapterPlan.length ? (
               <View style={styles.chapterPlanPreview}>
                 {chapterPlan.map((chapter, index) => (
                   <View key={`chapter-plan-${index}`} style={styles.chapterPlanItem}>
-                    <Text style={styles.chapterPlanTitle}>Chapter {index + 1}</Text>
-                    <TextInput
-                      accessibilityLabel={`Edit chapter ${index + 1} text`}
-                      multiline
-                      onChangeText={(value) => updateChapterPlanDraft(index, value)}
-                      placeholder="Describe this chapter's focus"
-                      placeholderTextColor="#8c8178"
-                      style={styles.chapterPlanInput}
-                      value={chapterPlanDrafts[index] ?? chapter}
-                    />
-                    <Text style={styles.chapterPlanText}>
-                      {chapter.replace(/\s+/g, " ").trim()}
-                    </Text>
+                    <View style={styles.chapterHeader}>
+                      <Text style={styles.chapterPlanTitle}>
+                        Chapter {index + 1}
+                        {chapterAudioByIndex[index] ? " · Audio ready" : ""}
+                      </Text>
+                      <View style={styles.chapterActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`${expandedChapterIndex === index ? "Hide" : "View"} chapter ${index + 1}`}
+                          onPress={() =>
+                            setExpandedChapterIndex((current) =>
+                              current === index ? null : index,
+                            )
+                          }
+                          style={styles.chapterActionButton}
+                        >
+                          <Text style={styles.chapterActionText}>
+                            {expandedChapterIndex === index ? "Hide" : "View"}
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          disabled={isConverting}
+                          onPress={() => void convertChapters([index])}
+                          style={[
+                            styles.chapterActionButton,
+                            isConverting && styles.buttonDisabled,
+                          ]}
+                        >
+                          <Text style={styles.chapterActionText}>
+                            {chapterAudioByIndex[index] ? "Convert again" : "Convert to audio"}
+                          </Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                    {expandedChapterIndex === index ? (
+                      <TextInput
+                        accessibilityLabel={`Edit chapter ${index + 1} text`}
+                        editable={!isConverting}
+                        multiline
+                        onChangeText={(value) => updateChapterPlanDraft(index, value)}
+                        placeholder="Chapter text"
+                        placeholderTextColor="#8c8178"
+                        style={styles.chapterPlanInput}
+                        value={chapterPlanDrafts[index] ?? chapter}
+                      />
+                    ) : (
+                      <Text style={styles.chapterPlanText}>
+                        {chapter.replace(/\s+/g, " ").trim().slice(0, 220)}
+                        {chapter.replace(/\s+/g, " ").trim().length > 220 ? "…" : ""}
+                      </Text>
+                    )}
+                    {chapterAudioByIndex[index] ? (
+                      <View style={styles.chapterActions}>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            void Linking.openURL(chapterAudioByIndex[index].audioUrl).catch(
+                              (error: unknown) =>
+                                setChapterPlanMessage(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Unable to open chapter audio.",
+                                ),
+                            )
+                          }
+                          style={styles.chapterActionButton}
+                        >
+                          <Text style={styles.chapterActionText}>Listen</Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() =>
+                            void Linking.openURL(chapterAudioByIndex[index].downloadUrl).catch(
+                              (error: unknown) =>
+                                setChapterPlanMessage(
+                                  error instanceof Error
+                                    ? error.message
+                                    : "Unable to download chapter audio.",
+                                ),
+                            )
+                          }
+                          style={styles.chapterActionButton}
+                        >
+                          <Text style={styles.chapterActionText}>Download audio</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
                   </View>
                 ))}
               </View>
@@ -1957,7 +2442,7 @@ export function HomeScreen() {
             <Text style={styles.fileDetails}>
               {chapterCount} chapter{chapterCount === "1" ? "" : "s"} ·{" "}
               {activeStoryText
-                ? `${buildStoryCues(activeStoryText, chapterCount).length} story lines`
+                ? `${generatedCues.length} story lines`
                 : "Add a story to begin"}
             </Text>
             <View style={styles.posterCard}>
@@ -2113,36 +2598,15 @@ export function HomeScreen() {
               style={styles.lyricsScroll}
             >
               {generatedCues.map((cue, index) => (
-                <View
+                <LyricLine
                   key={cue.id}
-                  onLayout={(event) => {
-                    lyricOffsets.current[index] = event.nativeEvent.layout.y;
-                  }}
-                  style={[
-                    styles.lyricRow,
-                    activeCueIndex === index && styles.lyricRowActive,
-                  ]}
-                >
-                  <View style={styles.lyricMeta}>
-                    <Text style={styles.lyricSpeaker}>{cue.speaker}</Text>
-                    <Text style={styles.lyricTime}>{cue.timestamp}</Text>
-                  </View>
-                  <Text style={styles.lyricText} accessibilityRole="text">
-                    {[...cue.text.matchAll(/\S+\s*/g)].map(([word], wordIndex) => (
-                      <Text
-                        key={`${cue.id}-word-${wordIndex}`}
-                        style={[
-                          styles.lyricWord,
-                          activeCueIndex === index &&
-                            activeWordIndex === wordIndex &&
-                            styles.lyricWordActive,
-                        ]}
-                      >
-                        {word}
-                      </Text>
-                    ))}
-                  </Text>
-                </View>
+                  cue={cue}
+                  index={index}
+                  isActive={activeCueIndex === index}
+                  activeWordIndex={activeCueIndex === index ? activeWordIndex : -1}
+                  offsets={lyricOffsets}
+                  scrollRef={lyricScrollRef}
+                />
               ))}
             </ScrollView>
           </View>
@@ -2258,43 +2722,16 @@ export function HomeScreen() {
             contentContainerStyle={styles.fullScreenLyricsContent}
           >
             {generatedCues.map((cue, index) => (
-              <View
+              <LyricLine
                 key={cue.id}
-                onLayout={(event) => {
-                  const offset = event.nativeEvent.layout.y;
-                  fullScreenLyricOffsets.current[index] = offset;
-                  if (index === activeCueIndex) {
-                    fullScreenLyricScrollRef.current?.scrollTo({
-                      y: Math.max(0, offset - 56),
-                      animated: true,
-                    });
-                  }
-                }}
-                style={[
-                  styles.lyricRow,
-                  activeCueIndex === index && styles.lyricRowActive,
-                ]}
-              >
-                <View style={styles.lyricMeta}>
-                  <Text style={styles.lyricSpeaker}>{cue.speaker}</Text>
-                  <Text style={styles.lyricTime}>{cue.timestamp}</Text>
-                </View>
-                <Text style={styles.fullScreenLyricText} accessibilityRole="text">
-                  {[...cue.text.matchAll(/\S+\s*/g)].map(([word], wordIndex) => (
-                    <Text
-                      key={`${cue.id}-full-screen-word-${wordIndex}`}
-                      style={[
-                        styles.lyricWord,
-                        activeCueIndex === index &&
-                          activeWordIndex === wordIndex &&
-                          styles.lyricWordActive,
-                      ]}
-                    >
-                      {word}
-                    </Text>
-                  ))}
-                </Text>
-              </View>
+                cue={cue}
+                index={index}
+                isActive={activeCueIndex === index}
+                activeWordIndex={activeCueIndex === index ? activeWordIndex : -1}
+                fullScreen
+                offsets={fullScreenLyricOffsets}
+                scrollRef={fullScreenLyricScrollRef}
+              />
             ))}
           </ScrollView>
           <View style={styles.fullScreenTransport}>
@@ -2336,14 +2773,24 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     paddingBottom: 40,
+    position: "relative",
   },
   screen: {
     alignSelf: "center",
-    backgroundColor: "#fff9f7",
+    backgroundColor: "transparent",
     flex: 1,
     maxWidth: 720,
     padding: 28,
     width: "100%",
+  },
+  wallpaperLayer: {
+    overflow: "hidden",
+  },
+  wallpaperMark: {
+    position: "absolute",
+  },
+  wallpaperDiamond: {
+    borderRadius: 4,
   },
   welcomeCard: {
     alignItems: "center",
@@ -2514,6 +2961,12 @@ const styles = StyleSheet.create({
     color: "#44334c",
     fontSize: 13,
     fontWeight: "700",
+    marginBottom: 4,
+  },
+  themeHint: {
+    color: "#67566a",
+    fontSize: 12,
+    lineHeight: 17,
     marginBottom: 8,
   },
   displayModeOptions: {
@@ -3018,6 +3471,32 @@ const styles = StyleSheet.create({
     backgroundColor: "#f0e9df",
     borderRadius: 10,
     padding: 12,
+  },
+  chapterHeader: {
+    alignItems: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    justifyContent: "space-between",
+  },
+  chapterActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+  },
+  chapterActionButton: {
+    backgroundColor: "#ffffff",
+    borderColor: "#ded7ce",
+    borderRadius: 8,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  chapterActionText: {
+    color: "#4b3027",
+    fontSize: 12,
+    fontWeight: "700",
   },
   chapterPlanTitle: {
     color: "#4b3027",

@@ -249,6 +249,7 @@ class ScriptGenerationTests(unittest.TestCase):
             "gentle",
             ["deep_male"],
             None,
+            None,
         )
         self.assertEqual(response.chapters, 1)
 
@@ -274,6 +275,7 @@ class ScriptGenerationTests(unittest.TestCase):
             "gentle",
             None,
             [1, 1],
+            None,
         )
         self.assertEqual(response.chapters, 2)
 

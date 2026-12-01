@@ -69,9 +69,17 @@ third-party speech service.
 The API health check is at `http://localhost:8000/api/health`; interactive API
 docs are at `http://localhost:8000/docs`. The chapter-planning endpoint
 `POST /api/audio/chapters` suggests balanced chapter splits or preserves
-explicit chapter headings when your story already contains them. Use
-**Suggest chapter breaks** in the Chapters tab to preview the plan; conversion
-uses the chosen boundaries for chapter pauses and player labels.
+explicit chapter headings when your story already contains them. Use **Build
+chapter list** in the Chapters tab to review the plan. Expand
+any chapter to review its text, convert it on its own, or choose **Convert all
+chapters** to make separate audio files for the full book. Completed chapters
+can be listened to or downloaded; **Cancel processing** stops the current
+render, while already completed chapters remain available.
+
+Choose **Light**, **Dark**, **Eye comfort**, **Lavender**, **Ocean**, **Forest**,
+or **Sunset** under Themes & wallpaper for a palette-adjusted interface. A
+geometric wallpaper is randomized each time the app opens and recolored to
+match the selected theme.
 
 To make audio in the app, choose a PDF, image, Word (`.docx`), OpenDocument Text
 (`.odt`), HTML, Markdown, or UTF-8 text file to import its text, or paste story
@@ -112,7 +120,7 @@ computer or hosted server the phone can reach.
 [Open the latest release page](https://github.com/1adarsh/audiobooks/releases/latest)
 
 To publish a new download, push a tag matching the app version (currently
-`v0.1.6`). GitHub Actions builds the production-signed APK, iOS Simulator app
+`v0.1.7`). GitHub Actions builds the production-signed APK, iOS Simulator app
 bundle, and web ZIP, then attaches the assets and marks that release as latest.
 The workflow verifies that the Android APK is attached before succeeding. APK
 and web publishing continue if the optional iOS Simulator build fails. GitHub

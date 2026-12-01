@@ -211,7 +211,7 @@ jobs:
         with:
           name: "Storybook Audio ${{ github.ref_name }}"
           body: |
-            ## Download Storybook Audio
+            ## Storybook Audio ${{ github.ref_name }}
 
             Storybook Audio turns story documents into chapter-based, performed audiobooks with local narration, character casting, mood analysis, and a synchronized player.
 
