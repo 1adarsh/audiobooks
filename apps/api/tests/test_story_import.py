@@ -37,6 +37,47 @@ class StoryImportTests(unittest.TestCase):
         Image.new("RGB", (4, 4), color="white").save(output, format="PNG")
         return output.getvalue()
 
+    def create_epub(self) -> bytes:
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr("mimetype", "application/epub+zip")
+            archive.writestr(
+                "META-INF/container.xml",
+                """<?xml version="1.0"?>
+                <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"
+                  version="1.0">
+                  <rootfiles>
+                    <rootfile full-path="OPS/content.opf"
+                      media-type="application/oebps-package+xml"/>
+                  </rootfiles>
+                </container>""",
+            )
+            archive.writestr(
+                "OPS/content.opf",
+                """<?xml version="1.0"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <manifest>
+                    <item id="chapter-2" href="chapter2.xhtml"
+                      media-type="application/xhtml+xml"/>
+                    <item id="chapter-1" href="chapter1.xhtml"
+                      media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="chapter-1"/>
+                    <itemref idref="chapter-2"/>
+                  </spine>
+                </package>""",
+            )
+            archive.writestr(
+                "OPS/chapter1.xhtml",
+                "<html><body><h1>Chapter One</h1><p>The story begins.</p></body></html>",
+            )
+            archive.writestr(
+                "OPS/chapter2.xhtml",
+                "<html><body><h1>Chapter Two</h1><p>It continues.</p></body></html>",
+            )
+        return output.getvalue()
+
     def test_extracts_paragraphs_and_preserves_open_document_spaces(self) -> None:
         content = self.create_odt(
             "<text:h>Chapter One</text:h>"
@@ -62,6 +103,16 @@ class StoryImportTests(unittest.TestCase):
             extract_story_text("chapter.docx", self.create_docx()),
             "Chapter One\nThe story begins.",
         )
+
+    def test_extracts_epub_chapters_in_spine_order(self) -> None:
+        self.assertEqual(
+            extract_story_text("chapter.epub", self.create_epub()),
+            "Chapter One\nThe story begins.\nChapter Two\nIt continues.",
+        )
+
+    def test_rejects_invalid_epub(self) -> None:
+        with self.assertRaisesRegex(ValueError, "not a valid EPUB"):
+            extract_story_text("chapter.epub", b"not an EPUB file")
 
     @patch("app.services.story_import.pytesseract")
     @patch("app.services.story_import.convert_from_bytes")

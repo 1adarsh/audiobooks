@@ -968,6 +968,7 @@ export function HomeScreen() {
       const result = await DocumentPicker.getDocumentAsync({
         type: [
           "application/pdf",
+          "application/epub+zip",
           "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
           "application/vnd.oasis.opendocument.text",
           "text/plain",
@@ -997,7 +998,7 @@ export function HomeScreen() {
       try {
         await clearAudio();
         const title = file.name.replace(
-          /\.(?:pdf|odt|docx|html?|md|markdown|txt|text|bmp|jpe?g|png|tiff?|webp)$/i,
+          /\.(?:pdf|epub|odt|docx|html?|md|markdown|txt|text|bmp|jpe?g|png|tiff?|webp)$/i,
           "",
         );
         const imported = await importStoryDocument(file);
@@ -1781,7 +1782,7 @@ export function HomeScreen() {
             </Text>
             <Pressable
               accessibilityRole="button"
-              accessibilityHint="Opens a file picker to select a PDF, Word, OpenDocument, HTML, Markdown, or plain text book"
+              accessibilityHint="Opens a file picker to select a PDF, EPUB, Word, OpenDocument, HTML, Markdown, or plain text book"
               disabled={isImporting || isConverting}
               onPress={chooseBook}
               style={[styles.pickButton, (isImporting || isConverting) && styles.buttonDisabled]}

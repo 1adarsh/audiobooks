@@ -81,8 +81,9 @@ or **Sunset** under Themes & wallpaper for a palette-adjusted interface. A
 geometric wallpaper is randomized each time the app opens and recolored to
 match the selected theme.
 
-To make audio in the app, choose a PDF, image, Word (`.docx`), OpenDocument Text
-(`.odt`), HTML, Markdown, or UTF-8 text file to import its text, or paste story
+To make audio in the app, choose a PDF, EPUB, image, Word (`.docx`),
+OpenDocument Text (`.odt`), HTML, Markdown, or UTF-8 text file to import its
+text, or paste story
 text and choose **Use this story**. Images and scanned PDFs use the optional OCR
 dependencies and a local Tesseract installation. OCR works best on clear,
 well-lit images of upright printed text; handwriting, especially cursive, may
@@ -119,25 +120,11 @@ computer or hosted server the phone can reach.
 
 [Open the latest release page](https://github.com/1adarsh/audiobooks/releases/latest)
 
-To publish a new download, push a tag matching the app version (currently
-`v0.1.7`). GitHub Actions builds the production-signed APK, iOS Simulator app
-bundle, and web ZIP, then attaches the assets and marks that release as latest.
-The workflow verifies that the Android APK is attached before succeeding. APK
-and web publishing continue if the optional iOS Simulator build fails. GitHub
-Pages deployment is optional and does not block a release: to enable it,
-configure the repository's Pages source as **GitHub Actions** and set the
-Actions variable `DEPLOY_GITHUB_PAGES` to `true`.
-
-Before creating a release, add these repository Actions secrets for Android
-signing: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`,
-`ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD`. Encode the private keystore
-file as a single-line Base64 value; never commit or share the keystore or its
-passwords. The release workflow requires all four secrets and publishes only
-the signed, standalone APK. Keep using the same keystore for future updates. If
-you have an older debug-signed APK installed, uninstall it before installing
-the first production-signed release. The iOS download is a Simulator-only app
-bundle and cannot be installed on a physical iPhone; a device IPA requires
-Apple signing credentials.
+The current working version is `v0.1.7` (`versionCode` 6). The latest release
+contains a production-signed Android APK, a web ZIP, and an iOS Simulator app
+bundle. The Android APK is the current mobile client and requires a reachable
+HTTPS FastAPI server. The iOS download is Simulator-only and cannot be installed
+on a physical iPhone.
 
 ### Build locally
 
@@ -227,7 +214,7 @@ Building or running an iOS native app requires macOS and Xcode.
 
 ## Planned audio pipeline
 
-1. Import PDF, Word, OpenDocument Text, HTML, Markdown, or plain text documents
+1. Import PDF, EPUB, Word, OpenDocument Text, HTML, Markdown, or plain text documents
    and extract their text (with OCR as a later fallback for scanned books).
 2. Detect chapter boundaries or let the reader choose a target chapter count.
 3. Use local NLP to suggest named characters and narrator passages; let the

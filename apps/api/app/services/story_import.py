@@ -3,6 +3,8 @@
 from io import BytesIO
 from html.parser import HTMLParser
 from pathlib import PurePath
+from posixpath import dirname, join, normpath
+from urllib.parse import unquote, urlsplit
 from zipfile import BadZipFile, ZipFile
 from xml.etree import ElementTree
 
@@ -225,6 +227,72 @@ def _extract_docx_text(content: bytes) -> str:
     return "\n".join(paragraph.strip() for paragraph in paragraphs if paragraph.strip())
 
 
+def _extract_epub_text(content: bytes) -> str:
+    try:
+        with ZipFile(BytesIO(content)) as archive:
+            container_info = archive.getinfo("META-INF/container.xml")
+            if container_info.file_size > MAX_ODT_CONTENT_SIZE:
+                raise ValueError("The EPUB container metadata is too large to import.")
+            container = ElementTree.fromstring(archive.read(container_info))
+
+            rootfile = next(
+                (
+                    element
+                    for element in container.iter()
+                    if element.tag.rsplit("}", 1)[-1] == "rootfile"
+                ),
+                None,
+            )
+            if rootfile is None or not rootfile.get("full-path"):
+                raise ValueError("The selected file is not a valid EPUB.")
+
+            opf_path = normpath(rootfile.get("full-path", "").lstrip("/"))
+            opf_info = archive.getinfo(opf_path)
+            if opf_info.file_size > MAX_ODT_CONTENT_SIZE:
+                raise ValueError("The EPUB package metadata is too large to import.")
+            package = ElementTree.fromstring(archive.read(opf_info))
+
+            manifest: dict[str, str] = {}
+            spine_ids: list[str] = []
+            for element in package.iter():
+                tag_name = element.tag.rsplit("}", 1)[-1]
+                if tag_name == "item":
+                    item_id = element.get("id")
+                    href = element.get("href")
+                    media_type = element.get("media-type", "")
+                    properties = element.get("properties", "")
+                    if (
+                        item_id
+                        and href
+                        and media_type in {"application/xhtml+xml", "text/html"}
+                        and "nav" not in properties.split()
+                    ):
+                        manifest[item_id] = href
+                elif tag_name == "itemref":
+                    item_id = element.get("idref")
+                    if item_id:
+                        spine_ids.append(item_id)
+
+            ordered_hrefs = [
+                manifest[item_id] for item_id in spine_ids if item_id in manifest
+            ]
+            if not ordered_hrefs:
+                ordered_hrefs = list(manifest.values())
+
+            chapters: list[str] = []
+            for href in ordered_hrefs:
+                chapter_path = unquote(urlsplit(href).path)
+                resolved_path = normpath(join(dirname(opf_path), chapter_path)).lstrip("/")
+                chapter_info = archive.getinfo(resolved_path)
+                if chapter_info.file_size > MAX_DOCUMENT_SIZE:
+                    raise ValueError("An EPUB chapter is too large to import.")
+                chapters.append(_extract_html_text(archive.read(chapter_info)))
+    except (BadZipFile, KeyError, ElementTree.ParseError, OSError, RuntimeError) as error:
+        raise ValueError("The selected file is not a valid EPUB.") from error
+
+    return "\n".join(chapter for chapter in chapters if chapter)
+
+
 def _extract_html_text(content: bytes) -> str:
     try:
         source = content.decode("utf-8-sig")
@@ -250,6 +318,8 @@ def extract_story_text(filename: str, content: bytes) -> str:
         text = _extract_image_text(content)
     elif extension == ".docx":
         text = _extract_docx_text(content)
+    elif extension == ".epub":
+        text = _extract_epub_text(content)
     elif extension in {".html", ".htm"}:
         text = _extract_html_text(content)
     elif extension in {".txt", ".text", ".md", ".markdown"}:
@@ -259,8 +329,8 @@ def extract_story_text(filename: str, content: bytes) -> str:
             raise ValueError("The selected text document must use UTF-8 encoding.") from error
     else:
         raise ValueError(
-            "Unsupported file type. Choose a PDF, image, DOCX, ODT, HTML, Markdown, "
-            "or UTF-8 text file."
+            "Unsupported file type. Choose a PDF, image, EPUB, DOCX, ODT, HTML, "
+            "Markdown, or UTF-8 text file."
         )
 
     if not text.strip():
